@@ -1,0 +1,4 @@
+{
+  "_comment": "Fallback database target, used only when DATABASE_URL on the host is missing or provably unreachable. The app verifies any candidate by opening a real Postgres connection before switching; a value here that does not connect is ignored. Set DATABASE_URL_FALLBACK to override this file. Prefer the session pooler (port 5432) — the transaction pooler (6543) does not support prepared statements.",
+  "fallbackUrl": "postgresql://majisafe_app.azyycklgfzmyxpztqugw:Maji_Safe_2026_App@aws-1-us-west-1.pooler.supabase.com:5432/postgres"
+}

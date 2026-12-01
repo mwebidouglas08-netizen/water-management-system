@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const path = require('path');
 
 const RAW_DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
@@ -92,6 +93,35 @@ if (bareHost) {
   // attached to this service. detectPublicHost() proves it by connecting.
   databaseUrlNote = `DATABASE_URL uses the Render internal hostname ${bareHost}; verifying it at boot.`;
 }
+
+/**
+ * Fallback database target.
+ *
+ * A host's DATABASE_URL is fixed for the lifetime of the process: env vars are
+ * read once, at boot. When the configured value points at an instance that has
+ * been deleted, the only ways out are editing that variable in the dashboard
+ * and restarting — which needs a human with access to the hosting account.
+ *
+ * This gives the app a second target to try, so it can recover on its own. It
+ * is never trusted blindly: a candidate is adopted only after a real Postgres
+ * connection succeeds (see detectPublicHost). A stale or wrong value here is
+ * therefore harmless — it is simply skipped.
+ *
+ * Resolution order: DATABASE_URL_FALLBACK env var, then backend/config/database.json.
+ */
+function readFallbackUrl() {
+  const fromEnv = String(process.env.DATABASE_URL_FALLBACK || '').trim();
+  if (fromEnv) return { url: fromEnv, source: 'DATABASE_URL_FALLBACK' };
+  try {
+    const file = path.join(__dirname, '..', 'config', 'database.json');
+    const raw = JSON.parse(require('fs').readFileSync(file, 'utf8'));
+    const url = String(raw.fallbackUrl || '').trim();
+    if (url) return { url, source: 'backend/config/database.json' };
+  } catch { /* no config file — fine */ }
+  return { url: '', source: null };
+}
+
+const FALLBACK = readFallbackUrl();
 
 const isDbConfigured = Boolean(DATABASE_URL);
 
@@ -196,18 +226,31 @@ async function detectPublicHost() {
   const current = u.hostname;
   const bare = bareHost || (isBareRenderDbHost(current) ? current : null);
 
-  // Case 1: an ordinary, fully-qualified hostname. Nothing to rewrite.
+  const onRender = looksLikeWeAreOnRender();
+  const currentUrl = DATABASE_URL;
+
+  // Case 1: an ordinary, fully-qualified hostname. Trust it only if it connects.
   if (!bare) {
+    const ok = await testConnection(currentUrl, 8000);
+    if (ok.ok) {
+      return {
+        corrected: false,
+        host: current,
+        verified: true,
+        reason: 'DATABASE_URL uses a fully-qualified hostname and connected.'
+      };
+    }
+    // It does not connect — a deleted instance, or wrong credentials. Fall back
+    // if a verified fallback target exists.
+    const viaFallback = await tryFallback(currentUrl);
+    if (viaFallback.adopted) return viaFallback.result;
     return {
       corrected: false,
       host: current,
-      verified: null,
-      reason: 'DATABASE_URL uses a fully-qualified hostname; leaving it as configured'
+      verified: false,
+      reason: `DATABASE_URL points at ${current}, which did not accept a connection (${ok.code || 'error'}: ${ok.message}).`
     };
   }
-
-  const onRender = looksLikeWeAreOnRender();
-  const currentUrl = DATABASE_URL;
 
   // Case 2/3: a bare internal ID. Test what is configured before trusting it.
   const direct = await testConnection(currentUrl, 8000);
@@ -239,6 +282,12 @@ async function detectPublicHost() {
     return { corrected: changed, host, verified: true, tried };
   }
 
+  // Case 3b: nothing regional answered. Try the configured fallback target —
+  // but only adopt it once it genuinely connects, so a stale entry is ignored
+  // rather than swapped in hopefully.
+  const fromFallback = await tryFallback(currentUrl);
+  if (fromFallback.adopted) return fromFallback.result;
+
   // Case 4: honest failure. Keep the configured URL so the error the user sees
   // still names the host they set, and so the next retry uses the same value.
   const prefix = `The database host ${bare} did not accept a connection`;
@@ -247,6 +296,31 @@ async function detectPublicHost() {
     : ' (Render internal hostnames only work inside Render). Set DATABASE_URL to the External Database URL.';
   const dir = direct.code ? ` Last error: ${direct.code} ${direct.message}` : '';
   return { corrected: false, host: current, verified: false, tried, reason: prefix + why + dir };
+}
+
+/**
+ * Try the fallback target (env DATABASE_URL_FALLBACK, else config/database.json).
+ * Adopts it only if a real connection succeeds. Returns { adopted, result }.
+ */
+async function tryFallback(currentUrl) {
+  if (!FALLBACK.url) return { adopted: false };
+  if (FALLBACK.url === currentUrl) return { adopted: false };
+  const attempt = await testConnection(FALLBACK.url, 8000);
+  if (!attempt.ok) {
+    console.warn(
+      `[db] fallback (${FALLBACK.source}) did not connect either: ${attempt.code || ''} ${attempt.message}`
+    );
+    return { adopted: false };
+  }
+  const host = (() => { try { return new URL(FALLBACK.url).host; } catch { return 'fallback host'; } })();
+  const changed = setDatabaseUrl(
+    FALLBACK.url,
+    `DATABASE_URL was unusable; switched to the fallback target from ${FALLBACK.source} (${host}), which connected.`
+  );
+  return {
+    adopted: true,
+    result: { corrected: changed, host, verified: true, fallback: FALLBACK.source, reason: databaseUrlNote }
+  };
 }
 
 if (!pool) {
