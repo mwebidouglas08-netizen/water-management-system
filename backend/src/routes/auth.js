@@ -70,6 +70,15 @@ async function withDb(fn, req, res, action) {
         }
       }
       console.error(`[auth/${action}] migration did not complete: ${result.reason}`);
+
+      // Only claim "still being set up" when that is actually true — i.e. the
+      // database answered but the schema was missing. If the connection itself
+      // failed, waiting will never help, and saying "try again in a moment"
+      // sends people into a retry loop that cannot succeed. Report the real
+      // cause instead.
+      if (connectivity) {
+        return dbFailure(res, e, action);
+      }
       return res.status(503).json({
         error: `The service database is still being set up. ${RETRY_HINT}`
       });
