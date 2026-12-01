@@ -5,21 +5,37 @@ const { triageReport } = require('../services/ai');
 
 const router = express.Router();
 
-// GET /api/reports?status=&mine=1 (regular users only ever see their own)
+// GET /api/reports?status=&mine=1
+//
+// Scope is decided by role FIRST and the status filter is applied on top of it.
+// The previous version tested `status` before the technician branch, so a
+// technician who passed ?status=resolved received every tenant's reports with
+// that status — the role check was simply never reached. The technician query
+// also omitted the tech_name join, so the UI column was always blank for them.
 router.get('/', authRequired, async (req, res) => {
   const { status, mine } = req.query;
-  let sql = `SELECT r.*, u.name as tech_name FROM reports r LEFT JOIN users u ON u.id=r.assigned_to ORDER BY r.created_at DESC LIMIT 200`;
-  let params = [];
+  const where = [];
+  const params = [];
+
   if (mine === '1' || req.user.role === 'user') {
-    sql = `SELECT r.*, u.name as tech_name FROM reports r LEFT JOIN users u ON u.id=r.assigned_to WHERE r.reporter_id=$1 ORDER BY r.created_at DESC LIMIT 200`;
-    params = [req.user.id];
-  } else if (status) {
-    sql = `SELECT r.*, u.name as tech_name FROM reports r LEFT JOIN users u ON u.id=r.assigned_to WHERE r.status=$1 ORDER BY r.created_at DESC LIMIT 200`;
-    params = [status];
+    // A regular user only ever sees what they filed.
+    params.push(req.user.id);
+    where.push(`r.reporter_id=$${params.length}`);
   } else if (req.user.role === 'technician') {
-    sql = `SELECT r.* FROM reports r WHERE r.assigned_to=$1 OR r.status='open' ORDER BY r.created_at DESC LIMIT 200`;
-    params = [req.user.id];
+    // Technicians see their own assignments plus the unclaimed dispatch pool.
+    params.push(req.user.id);
+    where.push(`(r.assigned_to=$${params.length} OR (r.assigned_to IS NULL AND r.status='open'))`);
+  } // admin: no scope, sees everything
+
+  if (status) {
+    params.push(status);
+    where.push(`r.status=$${params.length}`);
   }
+
+  const sql = `SELECT r.*, u.name as tech_name
+               FROM reports r LEFT JOIN users u ON u.id=r.assigned_to
+               ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+               ORDER BY r.created_at DESC LIMIT 200`;
   const r = await query(sql, params);
   res.json(r.rows);
 });

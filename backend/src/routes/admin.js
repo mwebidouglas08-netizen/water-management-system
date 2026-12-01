@@ -3,6 +3,10 @@ const { query } = require('../db');
 const { authRequired, roleRequired } = require('../middleware/auth');
 
 const router = express.Router();
+
+// Single source of truth for the values these endpoints accept.
+const ROLES = new Set(['user', 'technician', 'admin']);
+const STATUSES = new Set(['pending', 'active', 'suspended']);
 router.use(authRequired, roleRequired('admin'));
 
 // GET /api/admin/overview
@@ -49,10 +53,30 @@ router.post('/users/:id/reject', async (req, res) => {
 // PATCH /api/admin/users/:id {status, role}
 router.patch('/users/:id', async (req, res) => {
   const { status, role } = req.body;
+  // Validate against the values the application actually understands. Without
+  // this, a typo like status='activ' was written straight to the row and the
+  // user could no longer sign in, with no error shown to the admin.
+  if (status !== undefined && !STATUSES.has(status)) {
+    return res.status(400).json({ error: `status must be one of: ${[...STATUSES].join(', ')}` });
+  }
+  if (role !== undefined && !ROLES.has(role)) {
+    return res.status(400).json({ error: `role must be one of: ${[...ROLES].join(', ')}` });
+  }
+  if (status === undefined && role === undefined) {
+    return res.status(400).json({ error: 'Provide status and/or role.' });
+  }
+  // An admin must not be able to demote or suspend themselves out of the console
+  // by accident — there is no UI to recover from that.
+  if (req.params.id === req.user.id && ((role && role !== 'admin') || (status && status !== 'active'))) {
+    return res.status(400).json({ error: 'You cannot change your own role or suspend your own account.' });
+  }
   const r = await query(
     `UPDATE users SET status=COALESCE($2,status), role=COALESCE($3,role) WHERE id=$1 RETURNING id,name,email,role,status`,
     [req.params.id, status || null, role || null]
   );
+  // Previously this returned 200 with an empty body for an unknown id, which the
+  // client treated as success.
+  if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
   res.json(r.rows[0]);
 });
 
@@ -61,14 +85,29 @@ router.post('/users', async (req, res) => {
   const bcrypt = require('bcryptjs');
   const { name, email, password, role = 'user', org_name = '', phone = '', location = '' } = req.body;
   if (!name || !email || !password) return res.status(400).json({ error: 'name/email/password required' });
+  if (!ROLES.has(role)) {
+    return res.status(400).json({ error: `role must be one of: ${[...ROLES].join(', ')}` });
+  }
+  if (String(password).length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  }
   const hash = await bcrypt.hash(password, 10);
   try {
     const r = await query(
       `INSERT INTO users(name,email,password_hash,role,org_name,phone,location,status) VALUES($1,$2,$3,$4,$5,$6,$7,'active') RETURNING id,name,email,role,status`,
-      [name, email.toLowerCase(), hash, role, org_name, phone, location]
+      [name, String(email).toLowerCase().trim(), hash, role, org_name, phone, location]
     );
     res.status(201).json(r.rows[0]);
-  } catch { res.status(409).json({ error: 'Email exists' }); }
+  } catch (e) {
+    // Report what actually happened. This used to answer 409 "Email exists" for
+    // every failure, so a missing column or a dropped connection sent the admin
+    // hunting for a duplicate account that did not exist.
+    if (e.code === '23505' || e.code === '23000' || e.code === '23514') {
+      return res.status(409).json({ error: 'That email is already registered.' });
+    }
+    console.error('[admin/create-user]', e.code || '', e.message);
+    res.status(503).json({ error: 'Could not create the account right now. Check the server log and try again.' });
+  }
 });
 
 // GET /api/admin/reports + assign handled via /api/reports/:id (admin allowed)

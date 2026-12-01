@@ -171,29 +171,102 @@ router.get('/:deviceId/stats', authRequired, async (req, res) => {
     const days = Math.min(60, Math.max(1, Number(req.query.days) || 7));
     const dev = await requireVisibleDevice(req, res);
     if (!dev) return;
-    const perDay = (await query(
-      `SELECT date_trunc('day', ts)::date AS "day", AVG(flow_lpm)::float avg_flow,
-              AVG(level_percent)::float avg_level, MIN(level_percent)::float min_level,
-              MAX(tds_ppm)::float max_tds, MAX(turbidity_ntu)::float max_turb, COUNT(*) samples
-       FROM readings WHERE device_id=$1 AND ts > NOW() - ($2 || ' days')::INTERVAL
-       GROUP BY 1 ORDER BY 1 ASC`,
-      [dev.id, String(days)]
-    )).rows.map((r) => ({
-      ...r,
-      litres_day: Math.round((Number(r.avg_flow) || 0) * 1440),
-      m3_day: Number((((Number(r.avg_flow) || 0) * 1440) / 1000).toFixed(2))
-    }));
-    const prev = await query(
-      `SELECT AVG(flow_lpm)::float avg_flow FROM readings
-       WHERE device_id=$1 AND ts BETWEEN NOW() - ($2 || ' days')::INTERVAL AND NOW() - (($2 || ' days')::INTERVAL / 2)`,
-      [dev.id, String(days)]
-    );
-    const cur = perDay.length ? perDay.reduce((a, r) => a + r.litres_day, 0) / perDay.length : 0;
-    const prevAvg = Number(prev.rows[0]?.avg_flow) || 0;
-    const trendPct = prevAvg > 0 ? Number((((cur / 1440 - prevAvg) / prevAvg) * 100).toFixed(1)) : 0;
-    const totalM3 = Number((perDay.reduce((a, r) => a + r.m3_day, 0)).toFixed(2));
+
+    // Volume is the integral of flow over time, not the mean flow times 1440.
+    // The old formula (avg_flow * 1440) assumed the tap ran at the average rate
+    // for all 24 hours, so a site that is busy at 7am and idle at night was
+    // billed as if it flowed steadily — overstating use, and understating it
+    // wherever consumption peaks. Each reading is now joined to the next one and
+    // the pair contributes a trapezoid: mean of the two rates x elapsed minutes.
+    // Gaps longer than MAX_GAP_MIN are treated as the limit of what we can claim:
+    // a sensor that was offline for a day must not be billed as a day of flow.
+    const MAX_GAP_MIN = 15;
+    const FLOOR = `CASE WHEN next_ts IS NULL THEN NULL
+      ELSE LEAST(EXTRACT(EPOCH FROM (next_ts - ts)) / 60.0, $3)
+           * (COALESCE(flow_lpm, 0) + COALESCE(next_flow, 0)) / 2.0 END`;
+
+    const daily = (await query(
+      `WITH s AS (
+         SELECT ts, flow_lpm, level_percent, tds_ppm, turbidity_ntu,
+                LEAD(ts) OVER (ORDER BY ts) AS next_ts,
+                LEAD(flow_lpm) OVER (ORDER BY ts) AS next_flow
+         FROM readings
+         WHERE device_id=$1 AND ts > NOW() - (($2 || ' days')::interval * 2)
+       )
+       SELECT date_trunc('day', ts)::date AS "day",
+              AVG(flow_lpm)::float avg_flow,
+              AVG(level_percent)::float avg_level,
+              MIN(level_percent)::float min_level,
+              MAX(tds_ppm)::float max_tds,
+              MAX(turbidity_ntu)::float max_turb,
+              COUNT(*) samples,
+              SUM(${FLOOR})::float AS litres
+       FROM s GROUP BY 1 ORDER BY 1 ASC`,
+      [dev.id, String(days), MAX_GAP_MIN]
+    )).rows;
+
+    // Split on the same boundary so "current" and "previous" are equal-length
+    // periods. trendPct previously compared current litres/day against the mean
+    // flow (litres per MINUTE) of the older half of the current window — two
+    // different periods in two different units.
+    const boundary = new Date();
+    boundary.setUTCDate(boundary.getUTCDate() - days);
+    boundary.setUTCHours(0, 0, 0, 0);
+
+    // Today's bucket is still filling up. Counting it as a full day would drag
+    // the daily average down every morning, so it is charted but excluded from
+    // the average and the trend.
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+
+    const cur = { litres: 0, dayCount: 0 };
+    const prior = { litres: 0, dayCount: 0 };
+    const perDay = [];
+    for (const r of daily) {
+      const litres = Number(r.litres) || 0;
+      const dayKey = new Date(r.day).getTime();
+      const isCurrent = dayKey >= boundary.getTime();
+      const isComplete = dayKey < startOfToday.getTime();
+      if (isCurrent) {
+        if (isComplete) { cur.litres += litres; cur.dayCount += 1; }
+        if (r.samples > 1) {
+          perDay.push({
+            ...r,
+            litres_day: Math.round(litres),
+            m3_day: Number((litres / 1000).toFixed(2)),
+            partial: !isComplete
+          });
+        }
+      } else if (isComplete) {
+        prior.litres += litres;
+        prior.dayCount += 1;
+      }
+    }
+
+    // Only claim a trend when both periods have real data and the baseline is
+    // non-trivial; otherwise 0 would read as "no change" when it means "unknown".
+    const curAvg = cur.dayCount ? cur.litres / cur.dayCount : 0;
+    const priorAvg = prior.dayCount ? prior.litres / prior.dayCount : 0;
+    const trendPct = (prior.dayCount && cur.dayCount && priorAvg > 0)
+      ? Number((((curAvg - priorAvg) / priorAvg) * 100).toFixed(1))
+      : 0;
+
+    // Total volume includes today, because it is real water that has been used.
+    const totalLitres = cur.litres + perDay.filter((r) => r.partial).reduce((a, r) => a + r.litres_day, 0);
+    const totalM3 = Number((totalLitres / 1000).toFixed(2));
     const TARIFF = 55; // KES per m3 — flat planning estimate, stated in UI
-    res.json({ days, perDay, avgLitresDay: Math.round(cur), totalM3, trendPct, estBillKES: Math.round(totalM3 * TARIFF), tariffNote: `Estimated at a flat KES ${TARIFF}/m3 for planning. Your utility tariff may differ.` });
+    res.json({
+      days,
+      perDay,
+      avgLitresDay: Math.round(curAvg),
+      totalM3,
+      trendPct,
+      trendBasis: prior.dayCount && cur.dayCount
+        ? `Compared with the ${prior.dayCount} day${prior.dayCount === 1 ? '' : 's'} before this period (${Math.round(priorAvg)} L/day).`
+        : 'Not enough history yet to compare periods.',
+      estBillKES: Math.round(totalM3 * TARIFF),
+      tariffNote: `Estimated at a flat KES ${TARIFF}/m3 for planning. Your utility tariff may differ.`
+    });
   } catch (e) {
     console.error('[stats]', e.message);
     res.status(503).json({ error: 'Analytics temporarily unavailable.' });
