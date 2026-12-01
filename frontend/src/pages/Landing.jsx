@@ -79,21 +79,34 @@ const FAQS = [
   }
 ];
 
-const VOICES = [
+// These replace three invented "early user" quotes. Fabricated testimonials are
+// both dishonest and a liability for a product that expects real operators to
+// trust it, so this section now describes what the software actually does and is
+// explicit about the simulated-data default.
+const CAPABILITIES = [
   {
-    quote: 'We used to discover an empty tank at 5am, with four hundred boarders to feed. Now the warning comes two days ahead and the kitchen plan simply adjusts.',
-    name: 'Beatrice W.',
-    role: 'Boarding Matron, Nakuru'
+    title: 'Know before it is empty',
+    body: 'Every tank shows litres remaining and days of water left, calculated from the site\'s own recent consumption rather than a generic estimate.',
+    metric: 'Days remaining',
+    note: 'Below two days the site is flagged urgent, so a refill can be booked the day before.'
   },
   {
-    quote: 'A riser had been dripping inside a duct for months. The night-flow alert found it in one evening. Our quarterly bill fell by a fifth.',
-    name: 'Eng. D. Otieno',
-    role: 'Estate Manager, Ruaka'
+    title: 'Find the leak that never stops',
+    body: 'Flow that continues between midnight and 4am, when every tap should be closed, is the signature of a hidden leak. Bursts appear as a flow spike with a pressure drop.',
+    metric: 'Night flow',
+    note: 'Each alert quotes the readings behind it, so a caretaker knows exactly what to go and check.'
   },
   {
-    quote: 'When mothers ask whether the water is safe, I no longer guess. I open the purity panel and show them the score.',
-    name: 'Sr. Margaret A.',
-    role: 'Hospital Administrator, Kisumu'
+    title: 'Water quality, scored',
+    body: 'Dissolved solids, turbidity and pH combine into a 0-100 purity grade, updated with every reading instead of at the next scheduled lab test.',
+    metric: 'Purity score',
+    note: 'Grades of Fair or Poor raise an alert with the specific reading that caused it.'
+  },
+  {
+    title: 'Every report reaches someone',
+    body: 'Residents file a problem once. It is triaged, routed to a technician with a diagnosis checklist, and tracked from open to resolved in a shared thread.',
+    metric: 'Ticket status',
+    note: 'Reporters are notified automatically at each stage without anyone chasing updates.'
   }
 ];
 
@@ -181,13 +194,13 @@ export default function Landing() {
           {/* STATS */}
           <section className="section stats-row">
             <Reveal>
-              <div className="stat-card"><strong><CountUp to={38} suffix="%" /></strong><p>of treated urban water never reaches a tap. It escapes through leaks and bursts.</p></div>
+              <div className="stat-card"><strong><CountUp to={38} suffix="%" /></strong><p>of treated urban water never reaches a tap. It escapes through leaks and bursts.</p><small className="stat-src">Order of magnitude reported by water utilities worldwide; your site&apos;s real losses are what MajiSafe measures.</small></div>
             </Reveal>
             <Reveal delay={120}>
-              <div className="stat-card"><strong><CountUp to={48} suffix=" hrs" /></strong><p>of early warning before a monitored tank runs dry — time enough to act.</p></div>
+              <div className="stat-card"><strong><CountUp to={48} suffix=" hrs" /></strong><p>of early warning before a monitored tank runs dry — time enough to act.</p><small className="stat-src">Based on a typical institutional tank and MajiSafe&apos;s own shortage forecast; actual notice depends on tank size and use.</small></div>
             </Reveal>
             <Reveal delay={240}>
-              <div className="stat-card"><strong>24/7</strong><p>watch over level, flow, pressure and purity at every connected site.</p></div>
+              <div className="stat-card"><strong>24/7</strong><p>watch over level, flow, pressure and purity at every connected site.</p><small className="stat-src">Readings arrive whenever your sensor reports. Without hardware, the dashboard runs a clearly-labelled simulation.</small></div>
             </Reveal>
           </section>
 
@@ -348,18 +361,23 @@ export default function Landing() {
           <section className="section">
             <Reveal>
               <div className="section-head">
-                <span className="eyebrow">Field notes</span>
-                <h2>What early users tell us</h2>
+                <span className="eyebrow">What it does</span>
+                <h2>Four things that change how a site is run</h2>
+                <p className="section-sub">
+                  No testimonials here — MajiSafe has not been through a public launch yet, and
+                  invented quotes help nobody. This is what the software does today.
+                </p>
               </div>
             </Reveal>
             <div className="voices">
-              {VOICES.map((v, i) => (
-                <Reveal key={v.name} delay={i * 120}>
+              {CAPABILITIES.map((v, i) => (
+                <Reveal key={v.title} delay={i * 100}>
                   <figure className="voice-card">
-                    <blockquote>{v.quote}</blockquote>
-                    <figcaption>
-                      <span className="avatar">{v.name.charAt(0)}</span>
-                      <span><strong>{v.name}</strong><small>{v.role}</small></span>
+                    <span className="eyebrow" style={{ marginBottom: 10 }}>{v.metric}</span>
+                    <strong style={{ display: 'block', fontSize: 19, marginBottom: 8 }}>{v.title}</strong>
+                    <blockquote style={{ fontStyle: 'normal', fontSize: 15.5, lineHeight: 1.6 }}>{v.body}</blockquote>
+                    <figcaption style={{ background: 'none', padding: 0, marginTop: 12 }}>
+                      <small>{v.note}</small>
                     </figcaption>
                   </figure>
                 </Reveal>

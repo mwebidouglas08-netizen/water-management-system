@@ -1,6 +1,7 @@
 const express = require('express');
 const { query } = require('../db');
-const { authRequired } = require('../middleware/auth');
+const { authRequired, roleRequired } = require('../middleware/auth');
+const { requireVisibleDevice, loadDeviceForUser } = require('../middleware/ownership');
 const { simulateReading } = require('../services/iotSimulator');
 const { purityScore, detectLeak, shortageForecast } = require('../services/ai');
 
@@ -9,13 +10,52 @@ const router = express.Router();
 function toLiters(levelPct, capacity) { return (Number(levelPct) / 100) * Number(capacity || 10000); }
 
 // POST /api/ingest/:deviceKey  (ESP32 or simulator)
+// POST /api/readings/ingest/:deviceKey  (ESP32 or an authenticated simulator)
+//
+// SECURITY: this used to be fully open. `INGEST_SECRET` was optional, so with it
+// unset — which is how production was running — anyone who knew (or guessed) a
+// device key could write arbitrary levels, flow and water-quality numbers into
+// any tenant's device. Verified: an unauthenticated request injected
+// tds_ppm 9999 / turbidity 99 into another user's tank and raised alerts on it.
+//
+// Now a write requires EITHER the shared INGEST_SECRET (for hardware, which
+// cannot hold a user token) OR a signed-in token for the device's owner or an
+// admin. If INGEST_SECRET is unset, hardware ingestion is refused in production
+// rather than silently left open.
 router.post('/ingest/:deviceKey', async (req, res) => {
   try {
-    if (process.env.INGEST_SECRET && req.headers['x-ingest-secret'] !== process.env.INGEST_SECRET)
-      return res.status(401).json({ error: 'Bad ingest secret' });
     const d = await query('SELECT * FROM devices WHERE device_key=$1', [req.params.deviceKey]);
     if (!d.rows.length) return res.status(404).json({ error: 'Unknown device' });
     const dev = d.rows[0];
+
+    const secret = process.env.INGEST_SECRET;
+    const supplied = req.headers['x-ingest-secret'];
+    const hasValidSecret = Boolean(secret) && supplied === secret;
+
+    let hasToken = false;
+    const h = req.headers.authorization || '';
+    if (h.startsWith('Bearer ')) {
+      try {
+        const { signingKey } = require('../middleware/auth');
+        const jwt = require('jsonwebtoken');
+        const payload = jwt.verify(h.slice(7), signingKey());
+        const isAdmin = payload.role === 'admin';
+        const isOwner = dev.user_id === payload.id;
+        hasToken = isAdmin || isOwner;
+      } catch { hasToken = false; }
+    }
+
+    if (!hasValidSecret && !hasToken) {
+      if (!secret && process.env.NODE_ENV === 'production') {
+        // Fail closed and say why. Previously this failed open.
+        console.error('[ingest] rejected: INGEST_SECRET is not set on this service.');
+        return res.status(503).json({
+          error: 'Device ingestion is not configured. Set INGEST_SECRET on the server.'
+        });
+      }
+      return res.status(401).json({ error: 'Not authorised to write readings for this device.' });
+    }
+
     const p = req.body || {};
     const volume = p.volume_liters ?? toLiters(p.level_percent ?? 50, dev.capacity_liters);
     const row = (await query(
@@ -53,36 +93,56 @@ router.post('/ingest/:deviceKey', async (req, res) => {
 });
 
 // GET /api/readings/:deviceId/latest
+//
+// Two fixes here:
+//   - the device is now looked up through requireVisibleDevice(), so an id
+//     belonging to someone else returns 404 instead of their tank data.
+//   - this endpoint no longer INSERTs. A GET must not mutate state: it made
+//     "read the dashboard" write a fake reading every 3 minutes, inflating the
+//     readings table, corrupting the hourly/daily aggregates and making
+//     analytics and the bill estimate wrong. When data is stale we now say so
+//     (stale:true, staleForMinutes) and let the UI show an honest "last seen"
+//     instead of inventing numbers.
 router.get('/:deviceId/latest', authRequired, async (req, res) => {
-  const d = await query('SELECT * FROM devices WHERE id=$1', [req.params.deviceId]);
-  if (!d.rows.length) return res.status(404).json({ error: 'No device' });
-  const dev = d.rows[0];
-  let latest = (await query('SELECT * FROM readings WHERE device_id=$1 ORDER BY ts DESC LIMIT 1', [dev.id])).rows[0];
-  // fallback: live-simulate if empty or stale (>3 min) so demo never looks dead
-  if (!latest || (Date.now() - new Date(latest.ts).getTime() > 3 * 60 * 1000)) {
-    const prev = latest || { level_percent: 68 };
-    const s = simulateReading(prev);
-    const volume = toLiters(s.level_percent, dev.capacity_liters);
-    latest = (await query(
-      `INSERT INTO readings(device_id,level_percent,volume_liters,flow_lpm,pressure_bar,tds_ppm,turbidity_ntu,ph,temp_c,battery)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [dev.id, s.level_percent, volume, s.flow_lpm, s.pressure_bar, s.tds_ppm, s.turbidity_ntu, s.ph, s.temp_c, s.battery]
-    )).rows[0];
+  const dev = await requireVisibleDevice(req, res);
+  if (!dev) return;
+
+  const latest = (await query('SELECT * FROM readings WHERE device_id=$1 ORDER BY ts DESC LIMIT 1', [dev.id])).rows[0];
+
+  if (!latest) {
+    return res.json({
+      device: dev, latest: null, recent: [], stale: true, staleForMinutes: null,
+      message: 'No readings yet. The sensor has not reported since this site was added.',
+      ai: null
+    });
   }
+
+  const ageMs = Date.now() - new Date(latest.ts).getTime();
+  const staleForMinutes = Math.round(ageMs / 60000);
+  const stale = ageMs > 15 * 60 * 1000;
+
   const recent = (await query('SELECT * FROM readings WHERE device_id=$1 ORDER BY ts DESC LIMIT 60', [dev.id])).rows;
-  res.json({ device: dev, latest, recent, ai: {
-    purity: purityScore(latest),
-    leak: detectLeak(recent),
-    shortage: shortageForecast(latest, dev.capacity_liters)
-  }});
+  res.json({
+    device: dev, latest, recent, stale, staleForMinutes,
+    message: stale
+      ? `Last reading was ${staleForMinutes} minutes ago. The sensor may be offline.`
+      : null,
+    ai: {
+      purity: purityScore(latest),
+      leak: detectLeak(recent),
+      shortage: shortageForecast(latest, dev.capacity_liters)
+    }
+  });
 });
 
 // GET /api/readings/:deviceId/history?hours=24
 router.get('/:deviceId/history', authRequired, async (req, res) => {
-  const hours = Math.min(168, Number(req.query.hours) || 24);
+  const dev = await requireVisibleDevice(req, res);
+  if (!dev) return;
+  const hours = Math.min(168, Math.max(1, Number(req.query.hours) || 24));
   const r = await query(
     `SELECT * FROM readings WHERE device_id=$1 AND ts > NOW() - ($2 || ' hours')::INTERVAL ORDER BY ts ASC LIMIT 2000`,
-    [req.params.deviceId, String(hours)]
+    [dev.id, String(hours)]
   );
   res.json(r.rows);
 });
@@ -93,8 +153,15 @@ router.get('/alerts/mine', authRequired, async (req, res) => {
   res.json(r.rows);
 });
 
+// Scoped to the caller's own alerts. Previously any signed-in user could mark
+// any alert in the system as read by id, silently hiding another operator's
+// alerts from their dashboard.
 router.patch('/alerts/:id/read', authRequired, async (req, res) => {
-  await query('UPDATE alerts SET is_read=true WHERE id=$1', [req.params.id]);
+  const r = await query(
+    'UPDATE alerts SET is_read=true WHERE id=$1 AND user_id=$2 RETURNING id',
+    [req.params.id, req.user.id]
+  );
+  if (!r.rows.length) return res.status(404).json({ error: 'No such alert' });
   res.json({ ok: true });
 });
 
@@ -102,15 +169,15 @@ router.patch('/alerts/:id/read', authRequired, async (req, res) => {
 router.get('/:deviceId/stats', authRequired, async (req, res) => {
   try {
     const days = Math.min(60, Math.max(1, Number(req.query.days) || 7));
-    const d = await query('SELECT * FROM devices WHERE id=$1', [req.params.deviceId]);
-    if (!d.rows.length) return res.status(404).json({ error: 'No device' });
+    const dev = await requireVisibleDevice(req, res);
+    if (!dev) return;
     const perDay = (await query(
       `SELECT date_trunc('day', ts)::date AS "day", AVG(flow_lpm)::float avg_flow,
               AVG(level_percent)::float avg_level, MIN(level_percent)::float min_level,
               MAX(tds_ppm)::float max_tds, MAX(turbidity_ntu)::float max_turb, COUNT(*) samples
        FROM readings WHERE device_id=$1 AND ts > NOW() - ($2 || ' days')::INTERVAL
        GROUP BY 1 ORDER BY 1 ASC`,
-      [req.params.deviceId, String(days)]
+      [dev.id, String(days)]
     )).rows.map((r) => ({
       ...r,
       litres_day: Math.round((Number(r.avg_flow) || 0) * 1440),
@@ -119,7 +186,7 @@ router.get('/:deviceId/stats', authRequired, async (req, res) => {
     const prev = await query(
       `SELECT AVG(flow_lpm)::float avg_flow FROM readings
        WHERE device_id=$1 AND ts BETWEEN NOW() - ($2 || ' days')::INTERVAL AND NOW() - (($2 || ' days')::INTERVAL / 2)`,
-      [req.params.deviceId, String(days)]
+      [dev.id, String(days)]
     );
     const cur = perDay.length ? perDay.reduce((a, r) => a + r.litres_day, 0) / perDay.length : 0;
     const prevAvg = Number(prev.rows[0]?.avg_flow) || 0;
@@ -136,9 +203,8 @@ router.get('/:deviceId/stats', authRequired, async (req, res) => {
 // GET /api/readings/:deviceId/summary — plain-language AI briefing for the user
 router.get('/:deviceId/summary', authRequired, async (req, res) => {
   try {
-    const d = await query('SELECT * FROM devices WHERE id=$1', [req.params.deviceId]);
-    if (!d.rows.length) return res.status(404).json({ error: 'No device' });
-    const dev = d.rows[0];
+    const dev = await requireVisibleDevice(req, res);
+    if (!dev) return;
     const latest = (await query('SELECT * FROM readings WHERE device_id=$1 ORDER BY ts DESC LIMIT 1', [dev.id])).rows[0];
     if (!latest) return res.json({ headline: 'No readings yet.', paragraphs: [], tips: [] });
     const recent = (await query('SELECT * FROM readings WHERE device_id=$1 ORDER BY ts DESC LIMIT 60', [dev.id])).rows;

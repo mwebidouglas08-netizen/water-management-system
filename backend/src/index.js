@@ -69,8 +69,33 @@ app.use((req, res, next) => {
   res.header('Vary', 'Origin');
   next();
 });
-app.use(express.json({ limit: '5mb' })); // room for KYC document uploads (images/PDFs as data URLs)
+app.use(express.json({ limit: '1mb' })); // KYC docs are pasted URLs, not base64 blobs
 app.use(morgan('dev'));
+
+// Behind Render/Vercel every request arrives from the load balancer, so without
+// this req.ip is the proxy address and any per-IP rate limit would throttle all
+// users as one. 'trust proxy' reads X-Forwarded-For so limits are per client.
+app.set('trust proxy', 1);
+
+const { rateLimit } = require('./middleware/rateLimit');
+
+// Baseline abuse protection for every API call.
+app.use('/api', rateLimit({ windowMs: 60_000, max: 300, message: 'Too many requests from this connection. Please slow down.' }));
+
+// Credential endpoints are the ones worth brute-forcing, so they get a much
+// tighter budget keyed by IP + submitted email. Counted per 10 minutes.
+app.use('/api/auth/login', rateLimit({
+  windowMs: 10 * 60_000,
+  max: 10,
+  keyFn: (req) => `${req.ip}:${String((req.body && req.body.email) || '').toLowerCase()}`,
+  message: 'Too many sign-in attempts. Please wait a few minutes before trying again.'
+}));
+app.use('/api/auth/register', rateLimit({
+  windowMs: 60 * 60_000,
+  max: 20,
+  keyFn: (req) => req.ip,
+  message: 'Too many accounts created from this connection. Please try again later.'
+}));
 
 app.get('/', (req, res) => res.json({ name: 'MajiSafe API', version: '1.0.0', docs: '/api/health' }));
 // Health check must succeed even without DB so Render can pass deploy checks.
