@@ -156,6 +156,11 @@ table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; }
 .form-alert { background: #fef2f2; border: 1.5px solid #fca5a5; color: #7f1d1d; border-radius: 12px; padding: 12px 14px; margin: 12px 0; font-size: 14.5px; }
 .form-alert.ok { background: #f0fdf4; border-color: #86efac; color: #14532d; }
+/* Amber advisory: data is present but stale, so the user must not read it as live. */
+.form-alert.warn { background: #fffbeb; border-color: #fcd34d; color: #78350f; }
+.card.empty { text-align: left; padding: 26px; }
+.card.empty h4 { margin-top: 0; }
+.row-btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 
 /* ---------- dashboards ---------- */
 .sidebar-layout { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
@@ -272,6 +277,7 @@ th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; 
 .stat-card { background: var(--blue-950); color: #c9def0; border-radius: var(--radius); padding: 30px 28px; box-shadow: var(--shadow); }
 .stat-card strong { display: block; font-family: var(--font-display); font-size: 46px; color: #fff; }
 .stat-card p { margin: 8px 0 0; font-size: 15px; }
+.stat-card .stat-src { display: block; margin-top: 10px; font-size: 12.5px; line-height: 1.45; color: #8fb3cc; }
 
 /* ---------- dashboard preview mock ---------- */
 .split-reverse { direction: rtl; }

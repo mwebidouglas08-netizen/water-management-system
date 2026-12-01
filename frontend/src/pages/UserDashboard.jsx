@@ -23,6 +23,7 @@ export default function UserDashboard() {
   const [reports, setReports] = useState([]);
   const [inbox, setInbox] = useState([]);
   const [stats, setStats] = useState(null);
+  const [statsError, setStatsError] = useState('');
   const [statsDays, setStatsDays] = useState(7);
   const [brief, setBrief] = useState(null);
   const [thread, setThread] = useState(null);
@@ -39,32 +40,48 @@ export default function UserDashboard() {
   const [demoBusy, setDemoBusy] = useState(false);
   const demoTried = useRef(false);
 
+  const [loadError, setLoadError] = useState('');
+  const [devicesLoading, setDevicesLoading] = useState(true);
+
+  // Devices are loaded honestly: an empty account shows an empty state with a
+  // button. It no longer silently POSTs demo data on mount — creating records
+  // the user did not ask for is not something a production app should do on a
+  // page load, and it hid real failures (a failed /devices call looked like an
+  // empty account and quietly wrote a device).
   const loadDevices = async () => {
-    const { data } = await api.get('/devices');
-    setDevices(data);
-    setDevId((cur) => cur || (data[0] && data[0].id) || '');
-    // Accounts created before demo provisioning (or with deleted devices)
-    // fill themselves automatically — the dashboard is never empty.
-    if (!data.length && !demoTried.current) {
-      demoTried.current = true;
-      try {
-        const demo = await api.post('/devices/demo');
-        const list = await api.get('/devices');
-        setDevices(list.data);
-        setDevId(demo.data.id);
-      } catch { /* user can retry from the Devices tab */ }
+    try {
+      const { data } = await api.get('/devices');
+      setDevices(data);
+      setDevId((cur) => (data.some((d) => d.id === cur) ? cur : (data[0] && data[0].id) || ''));
+      setLoadError('');
+    } catch (err) {
+      setLoadError(apiErrorMessage(err, 'Could not load your devices.'));
+    } finally {
+      setDevicesLoading(false);
     }
   };
+
+  // Every poll is guarded: a rejected promise inside setInterval used to be an
+  // unhandled rejection in the browser console and left the UI frozen on stale
+  // data with no explanation.
   const loadLive = async (id) => {
     if (!id) return;
-    const { data } = await api.get(`/readings/${id}/latest`);
-    setLive(data);
-    const h = await api.get(`/readings/${id}/history?hours=24`);
-    setHistory(h.data.map((r) => ({ ...r, t: new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })));
+    try {
+      const { data } = await api.get(`/readings/${id}/latest`);
+      setLive(data);
+      const h = await api.get(`/readings/${id}/history?hours=24`);
+      setHistory(h.data.map((r) => ({ ...r, t: new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })));
+      setLoadError('');
+    } catch (err) {
+      setLoadError(apiErrorMessage(err, 'Live readings are unavailable right now.'));
+      setLive((cur) => cur); // keep the last good snapshot on screen
+    }
   };
   const loadRest = async () => {
-    const [a, r, m] = await Promise.all([api.get('/readings/alerts/mine'), api.get('/reports?mine=1'), api.get('/reports/inbox/all')]);
-    setAlerts(a.data); setReports(r.data); setInbox(m.data);
+    try {
+      const [a, r, m] = await Promise.all([api.get('/readings/alerts/mine'), api.get('/reports?mine=1'), api.get('/reports/inbox/all')]);
+      setAlerts(a.data); setReports(r.data); setInbox(m.data);
+    } catch { /* alerts/reports are secondary; the overview stays usable */ }
   };
   const loadStats = async (id, days) => {
     if (!id) return;
@@ -74,7 +91,11 @@ export default function UserDashboard() {
         api.get(`/readings/${id}/summary`)
       ]);
       setStats(s); setBrief(b);
-    } catch { /* analytics retries on next poll; charts already live */ }
+    } catch (err) {
+      // Analytics can be slower than readings; say so rather than showing a
+      // half-empty panel that looks like the site has no history.
+      setStatsError(apiErrorMessage(err, 'Analytics are temporarily unavailable.'));
+    }
   };
 
   useEffect(() => { loadDevices(); loadRest(); }, []);
@@ -82,7 +103,11 @@ export default function UserDashboard() {
     if (!devId) return;
     loadLive(devId); loadStats(devId, statsDays);
     // Keep everything conversation-fresh: readings, tickets, inbox, alerts.
-    const t = setInterval(() => { loadLive(devId); loadStats(devId, statsDays); loadRest(); }, 20000);
+    // The interval must never throw — an unhandled rejection here is invisible
+    // to the user and stops nothing, so it is caught per call.
+    const t = setInterval(() => {
+      try { loadLive(devId); loadStats(devId, statsDays); loadRest(); } catch { /* handled inside */ }
+    }, 20000);
     return () => clearInterval(t);
   }, [devId]);
   useEffect(() => { if (devId) loadStats(devId, statsDays); }, [statsDays]);
@@ -182,11 +207,33 @@ export default function UserDashboard() {
         </select>
       </div>
 
-      {tab === 'overview' && (
-        !live ? <div className="card"><h4>{devices.length ? 'Connecting to live sensors…' : 'Setting up your demo tank…'}</h4>
-          {!devices.length && <><p className="muted">Your dashboard fills itself with a demo tank in a few seconds. If this persists, load it manually:</p>
-          <button className="btn btn-primary" onClick={loadDemo} disabled={demoBusy}>{demoBusy ? 'Loading…' : 'Load demo data'}</button></>}
-        </div> : (<div className="grid">
+      {loadError && <div className="form-alert err" role="alert">{loadError}</div>}
+
+      {tab === 'overview' && (() => {
+        // Three genuinely different states, which the old markup conflated into
+        // one "Connecting…" card: still loading, no devices at all, or devices
+        // present but no live reading yet.
+        if (devicesLoading) return <div className="card"><h4>Loading your sites…</h4><p className="muted">Fetching devices and recent readings.</p></div>;
+        if (!devices.length) return (
+          <div className="card empty">
+            <h4>No sites yet</h4>
+            <p className="muted">
+              Add a tank to start monitoring. Without a physical sensor unit you can load a
+              simulated tank — clearly labelled as a simulation — to explore charts, alerts and reports.
+            </p>
+            <div className="row-btns">
+              <button className="btn btn-primary" onClick={loadDemo} disabled={demoBusy}>{demoBusy ? 'Loading…' : 'Load a simulated tank'}</button>
+              <button className="btn btn-ghost" onClick={() => setTab('devices')}>Add a real device</button>
+            </div>
+          </div>
+        );
+        if (!live || !live.latest) return <div className="card"><h4>Waiting for the first reading</h4><p className="muted">{live?.message || 'This device was just added. Readings will appear as soon as the sensor reports.'}</p></div>;
+        return (<div className="grid">
+          {live.stale && (
+            <div className="form-alert warn" role="status">
+              <b>No recent data.</b> {live.message} The numbers below are the last values received, not live readings.
+            </div>
+          )}
           <div className="grid grid-4">
             <div className="card gauge-wrap"><div className="gauge" style={{ background: gaugeColor }}>{pct.toFixed(0)}%</div><div><b>Tank level</b><div className="muted">{Number(L.volume_liters).toFixed(0)} L</div></div></div>
             <div className="card"><div className="muted">Flow now</div><div className="kpi">{Number(L.flow_lpm).toFixed(1)} L/min</div><div className="muted">Pressure {L.pressure_bar} bar · Batt {L.battery}%</div></div>
@@ -231,8 +278,8 @@ export default function UserDashboard() {
               {!alerts.length && <p className="muted">All clear — no alerts.</p>}
             </div>
           </div>
-        </div>)
-      )}
+        </div>);
+      })()}
 
       {tab === 'analytics' && (
         <div className="grid">
@@ -256,7 +303,7 @@ export default function UserDashboard() {
                 {stats.perDay.map((r) => <tr key={r.day}><td>{String(r.day).slice(0, 10)}</td><td>{Number(r.avg_level).toFixed(0)}%</td><td>{Number(r.max_tds).toFixed(0)} ppm</td><td>{Number(r.max_turb).toFixed(1)} NTU</td></tr>)}
               </tbody></table>
             </div>
-          </>) : <div className="card">Loading analytics…</div>}
+          </>) : statsError ? <div className="card"><h4>Analytics unavailable</h4><p className="muted">{statsError}</p></div> : <div className="card">Loading analytics…</div>}
         </div>
       )}
 
@@ -306,7 +353,7 @@ export default function UserDashboard() {
         <div className="card"><h4>My sensor devices</h4>
           {!devices.length && (
             <div className="empty-demo">
-              <p>No devices yet. Load a demo tank with a full day of readings to explore every feature.</p>
+              <p>No devices yet. Load a <b>simulated</b> tank with a day of generated readings to explore the charts, or add your own device below.</p>
               <button className="btn btn-primary" onClick={loadDemo} disabled={demoBusy}>{demoBusy ? 'Loading demo data…' : 'Load demo data'}</button>
             </div>)}
           <table><thead><tr><th>Name</th><th>Site</th><th>Device key</th><th>Capacity</th><th></th></tr></thead><tbody>
