@@ -100,6 +100,12 @@ app.use('/api/auth/register', rateLimit({
 app.get('/', (req, res) => res.json({ name: 'MajiSafe API', version: '1.0.0', docs: '/api/health' }));
 // Health check must succeed even without DB so Render can pass deploy checks.
 // DB status is reported explicitly instead of crashing the process.
+function commitInfo() {
+  const sha = (process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || '').trim();
+  const env = process.env.NODE_ENV || 'development';
+  return sha ? { sha, short: sha.slice(0, 7), source: 'host' } : { sha: null, short: null, source: 'unknown', env };
+}
+
 app.get('/api/health', async (req, res) => {
   const { checkDb, isDbConfigured, tablesReady, explainDbFailure } = require('./db');
   const { migrateStatus } = require('./migrate');
@@ -119,6 +125,11 @@ app.get('/api/health', async (req, res) => {
   res.json({
     ok: true,
     ready: Boolean(db.ok && tables),
+    // Identify the running build. Without this there was no way to answer
+    // "did my fix actually deploy?" from outside the host — the boot time only
+    // proved *a* process restarted, not which commit it was running. Render
+    // exposes the commit as RENDER_GIT_COMMIT and Vercel as VERCEL_GIT_COMMIT_SHA.
+    commit: commitInfo(),
     time: new Date().toISOString(),
     dbConfigured: isDbConfigured,
     dbOk: db.ok,
