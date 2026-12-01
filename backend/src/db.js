@@ -117,11 +117,14 @@ function resolveSslOptions(url) {
   if (['require', 'verify-ca', 'verify-full', 'prefer', 'no-verify'].includes(sslmode)) {
     return { rejectUnauthorized: sslmode === 'verify-full' };
   }
-  const managedHost = /(^|\.)(render\.com|railway\.app|neon\.tech|supabase\.co|aws\.neon\.tech)$/i;
+  // Supabase's pooler lives on an AWS domain, not on *.supabase.co, so the old
+  // pattern missed it and left ssl:false — every query then failed on
+  // "SSL/TLS required". This pattern covers every shape the providers hand out.
+  const managedHost = /(^|\.)([a-z0-9-]+\.)*(render\.com|railway\.app|neon\.tech|supabase\.co|supabase\.com|supabase\.net|pooler\.supabase\.com|aws\.neon\.tech|azure\.neon\.tech|timescale\.com|aivencloud\.com)$/i;
   let host = '';
   try { host = new URL(url).hostname; } catch { host = ''; }
-  if (process.env.PGSSL === 'true' || managedHost.test(host)) return { rejectUnauthorized: false };
   if (process.env.PGSSL === 'false') return false;
+  if (process.env.PGSSL === 'true' || managedHost.test(host)) return { rejectUnauthorized: false };
   return false;
 }
 
