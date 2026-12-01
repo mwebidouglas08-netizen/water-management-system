@@ -199,3 +199,60 @@ change took effect with:
 ```bash
 curl -s https://<service>.onrender.com/api/health | grep -o '"dbTarget":"[^"]*"'
 ```
+
+## I. Using Supabase as the database
+
+Supabase is a normal Postgres server, so the app needs nothing special — but
+two details catch people out.
+
+### Use the pooler host
+
+| | host | notes |
+|---|---|---|
+| direct | `db.<ref>.supabase.co` | direct to Postgres; IPv6-only on newer projects |
+| session pooler | `aws-1-<region>.pooler.supabase.com:5432` | **recommended** |
+| transaction pooler | `aws-0-<region>.pooler.supabase.com:6543` | no prepared statements |
+
+Prefer the **session pooler on 5432**. It behaves like a plain Postgres
+connection, supports prepared statements, and works over IPv4 — which is what
+Render, Vercel and most CI runners have.
+
+```
+DATABASE_URL=postgresql://<user>.<ref>:<password>@aws-1-<region>.pooler.supabase.com:5432/postgres
+```
+
+Note the `<user>.<ref>` form: Supabase's pooler routes by tenant, so the
+username must carry the project reference.
+
+### TLS
+
+`resolveSslOptions()` recognises `pooler.supabase.com` as a managed host and
+enables TLS automatically. Before that it only knew `*.supabase.co`, so pooler
+URLs were dialled with `ssl:false` and every query failed with
+"SSL/TLS required" — reported to the user as "database unavailable".
+
+### A least-privilege app role
+
+Rather than connecting as `postgres`, create a role that can only touch the
+app's tables:
+
+```sql
+CREATE ROLE majisafe_app LOGIN PASSWORD '<strong-password>';
+GRANT USAGE, CREATE ON SCHEMA public TO majisafe_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO majisafe_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO majisafe_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO majisafe_app;
+```
+
+Then connect as `majisafe_app.<project-ref>`. Verify with
+`cd backend && npm run check-db` from the service shell — it prints the host,
+whether TLS is on, and the table list, so a wrong URL is obvious immediately.
+
+### Reading the error messages
+
+| message | means |
+|---|---|
+| "database is not connected yet" | `DATABASE_URL` is unset on the service |
+| "database is unavailable right now" | the target cannot be reached — wrong host, bad credentials, TLS, or a deleted instance |
+| "still being set up" | the database **answered** but the schema is still being applied |
