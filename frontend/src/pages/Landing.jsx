@@ -75,7 +75,13 @@ const FAQS = [
   },
   {
     q: 'Does it work where the internet is weak?',
-    a: 'Yes. The sensor unit buffers readings and retries when the connection returns, and the dashboards are deliberately light so they load on 3G phones and shared office computers.'
+    // This previously claimed 'the sensor unit buffers readings and retries
+    // when the connection returns'. There is no sensor firmware in this
+    // repository at all, so that was a promise about hardware nobody has built.
+    // The second half is true and verifiable: the dashboard bundle is ~86 kB
+    // gzipped with charts split out, which is what makes it usable on a slow
+    // link. State only that.
+    a: 'The dashboards are built for it: the first page you load is about 86 kB compressed, with the charts fetched separately, so it stays usable on a 3G phone or a shared office laptop. Readings are timestamped and the app shows when it last received one, so a dropped connection is visible rather than silently showing old numbers. If your site loses connectivity for long periods, tell us during onboarding so the hardware can be specified for it.'
   }
 ];
 
@@ -250,12 +256,12 @@ export default function Landing() {
               <div className="section-head">
                 <span className="eyebrow">Our approach</span>
                 <h2>Sense the water. Read the signs. Send help.</h2>
-                <p className="dropcap">One loop, running every minute: small sensors report the facts, the system interprets them in plain language, and people — residents, technicians, managers — act on them.</p>
+                <p className="dropcap">One loop: small sensors report the facts, the system interprets them in plain language, and people — residents, technicians, managers — act on them.</p>
               </div>
             </Reveal>
             <div className="steps">
               <Reveal>
-                <div className="step"><span className="step-no">Step 01</span><h3>Sense</h3><p>A compact unit on each tank and line reports level, flow, pressure and quality every minute. No hardware yet? The dashboard simulates the same feed so you can start today.</p></div>
+                <div className="step"><span className="step-no">Step 01</span><h3>Sense</h3><p>A compact unit on each tank and line reports level, flow, pressure and quality on the cadence you configure. No hardware yet? The dashboard runs a clearly-labelled simulation so you can explore it today.</p></div>
               </Reveal>
               <Reveal delay={120}>
                 <div className="step"><span className="step-no">Step 02</span><h3>Interpret</h3><p>Night-flow analysis finds hidden leaks, spike detection catches bursts, and a 0–100 purity score grades every reading — each alert written in plain language with what to do next.</p></div>
@@ -290,7 +296,7 @@ export default function Landing() {
                   <h2>Your whole site, on one screen</h2>
                   <p>Live gauges replace the ladder and dipstick. Daily charts show exactly when water goes missing. Every anomaly arrives as a plain-language alert, and every report becomes a trackable ticket.</p>
                   <ul className="check-list">
-                    <li><strong>Live levels and flow</strong> for every tank and line, refreshed each minute.</li>
+                    <li><strong>Levels and flow</strong> for every tank and line, refreshed as readings arrive.</li>
                     <li><strong>Shortage forecasts</strong> in days remaining, not percentages to decode.</li>
                     <li><strong>Purity grades</strong> with the exact reading behind each score.</li>
                   </ul>

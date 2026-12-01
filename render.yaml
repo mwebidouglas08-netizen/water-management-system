@@ -31,6 +31,19 @@ services:
         sync: false
       - key: PGSSL
         value: true
+      # Shared secret the sensor units present when posting readings.
+      #
+      # Ingestion now fails CLOSED when this is unset: POST /api/readings/ingest
+      # returns 503 instead of accepting anonymous writes, because it previously
+      # let anyone inject readings into any tenant's device. That means hardware
+      # ingestion stays disabled until you set this value — intentionally, since
+      # the safe default is "off" rather than "open".
+      #
+      # Set a long random string here, and configure the same value in the
+      # firmware. Owner/admin logins also work for ingestion, so testing does
+      # not require it.
+      - key: INGEST_SECRET
+        sync: false
 
 # No Blueprint-managed database on purpose.
 #
