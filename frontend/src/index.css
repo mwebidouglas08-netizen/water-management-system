@@ -7,6 +7,17 @@
   --font-body: 'Public Sans', -apple-system, 'Segoe UI', system-ui, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
+/* Visible keyboard focus. The app had none, so a keyboard user could not tell
+   which control was active — a WCAG 2.4.7 failure. :focus-visible keeps it off
+   for mouse users. */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid var(--blue-500);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+/* Skip link: lets keyboard and screen-reader users jump past the navigation. */
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 200; background: #fff; color: var(--blue-900); padding: 12px 18px; border-radius: 0 0 10px 0; font-weight: 700; text-decoration: none; box-shadow: var(--shadow); }
+.skip-link:focus { left: 0; }
 html { scroll-behavior: smooth; }
 body { margin: 0; font-family: var(--font-body); color: var(--ink); background: var(--bg); line-height: 1.6; }
 h1, h2, h3 { font-family: var(--font-display); line-height: 1.12; letter-spacing: -0.01em; text-wrap: balance; font-optical-sizing: auto; }

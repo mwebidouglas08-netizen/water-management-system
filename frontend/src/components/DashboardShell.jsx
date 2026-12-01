@@ -14,6 +14,7 @@ export default function DashboardShell({ brand, org, items, active, onNav, onLog
           key={it.key}
           type="button"
           className={`dash-item${active === it.key ? ' active' : ''}`}
+          aria-current={active === it.key ? 'page' : undefined}
           onClick={() => go(it.key)}
         >
           <span className="dash-ico" aria-hidden="true">{it.icon}</span> {it.label}
@@ -29,11 +30,12 @@ export default function DashboardShell({ brand, org, items, active, onNav, onLog
 
   return (
     <div className="dash">
+      <a className="skip-link" href="#main">Skip to content</a>
       <aside className="dash-side">
         <Link to="/" className="brand"><span className="brand-mark">M</span> MajiSafe</Link>
         <p className="dash-org">{org}</p>
         {badge}
-        <nav className="dash-nav">{nav(false)}</nav>
+        <nav className="dash-nav" aria-label="Dashboard sections">{nav(false)}</nav>
       </aside>
       <div className="dash-body">
         <div className="dash-top">
@@ -50,11 +52,11 @@ export default function DashboardShell({ brand, org, items, active, onNav, onLog
                 <span className="brand"><span className="brand-mark">M</span> MajiSafe</span>
                 <button type="button" className="daggy-close" onClick={() => setDrawer(false)}>Close</button>
               </div>
-              <nav className="dash-nav">{nav(true)}</nav>
+              <nav className="dash-nav" aria-label="Dashboard sections">{nav(true)}</nav>
             </div>
           </div>
         )}
-        <main className="dash-main">{children}</main>
+        <main className="dash-main" id="main">{children}</main>
       </div>
     </div>
   );
