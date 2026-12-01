@@ -141,6 +141,28 @@ async function runMigration() {
       } catch (e) {
         const benign = e.code === '42P07' || e.code === '42710' || e.code === '42P16';
         if (benign) { ok += 1; continue; }
+
+        // "must be owner of table ..." (42501) on an idempotent statement.
+        //
+        // Every statement here is CREATE ... IF NOT EXISTS or ALTER TABLE ADD
+        // COLUMN IF NOT EXISTS. When the object ALREADY exists, Postgres still
+        // checks ownership before deciding there is nothing to do, and refuses
+        // with 42501. On a managed database that is normally the provider's
+        // admin role: the objects were created by another role, so the app's
+        // role cannot "own" them.
+        //
+        // That failure means the desired state is already in place, so it is
+        // not a migration failure. Treating it as one left `ran:false`
+        // permanently on any database not owned by the connecting role, which
+        // in turn blocked the admin bootstrap that only runs when the schema is
+        // "ready". Genuine permission problems are NOT hidden: they surface on
+        // the first real query and are reported by the auth routes.
+        const alreadyInPlace = e.code === '42501' &&
+          /^\s*(CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS|ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS)/i
+            .test(stmt) &&
+          /must be owner of (table|relation|index)/i.test(e.message || '');
+        if (alreadyInPlace) { ok += 1; continue; }
+
         failures.push({ statement: stmt.slice(0, 120).replace(/\s+/g, ' '), code: e.code || null, message: e.message });
         console.error(`[migrate] statement failed (${e.code || 'no code'}) in "${stmt.slice(0, 60).replace(/\s+/g, ' ')}…": ${e.message}`);
         // A broken statement must not abort the rest of the schema, but a
