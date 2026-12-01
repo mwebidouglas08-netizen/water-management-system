@@ -29,14 +29,27 @@ export function Reveal({ children, delay = 0, className = '' }) {
 }
 
 // Animated number that counts up when scrolled into view.
+//
+// The rendered value starts at the TARGET, not at zero, and is only rewound to 0
+// when the animation is actually about to run. Starting at 0 meant that anything
+// which never fires the IntersectionObserver - a reduced-motion user, a crawler,
+// a page captured before scroll - displayed "0% of water is lost" and "0 hrs of
+// warning" as if they were the figures. A decorative animation must never be
+// able to change what the page claims.
 export function CountUp({ to, suffix = '', duration = 1400 }) {
   const ref = useRef(null);
-  const [val, setVal] = useState(0);
+  const [val, setVal] = useState(to);
   const done = useRef(false);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // Respect the operating-system motion preference: no animation at all.
+    const reduce = typeof window !== 'undefined'
+      && window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { setVal(to); return; }
+    setVal(0);
     const io = new IntersectionObserver(
       (entries) => {
         if (done.current || !entries.some((e) => e.isIntersecting)) return;
