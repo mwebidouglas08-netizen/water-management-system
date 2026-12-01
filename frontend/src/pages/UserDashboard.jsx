@@ -178,7 +178,16 @@ export default function UserDashboard() {
     setReply(''); openThread(thread.report);
   };
 
-  const L = live?.latest, AI = live?.ai;
+  const L = live?.latest;
+  // The API always sends `ai`, but a reading inserted by hardware or an older
+  // client may not have one. Defaulting here means no tab can throw on
+  // `AI.purity` and blank the whole dashboard - the failure mode is a card with
+  // a placeholder, not a white screen.
+  const AI = live?.ai || {
+    purity: { score: '–', grade: 'Unknown', advice: 'No purity reading yet.' },
+    shortage: { daysLeft: '–', msg: 'Not enough readings to forecast.' },
+    leak: { burst: false, leak: false, reason: 'Not enough readings to assess.', advice: '' }
+  };
   const pct = Number(L?.level_percent || 0);
   const gaugeColor = pct > 50 ? '#16a34a' : pct > 25 ? '#f59e0b' : '#dc2626';
   const unreadAlerts = alerts.filter((a) => !a.is_read).length;
