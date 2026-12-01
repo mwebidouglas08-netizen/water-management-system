@@ -28,56 +28,21 @@ export function Reveal({ children, delay = 0, className = '' }) {
   );
 }
 
-// Animated number that counts up when scrolled into view.
+// A statistic.
 //
-// The rendered value starts at the TARGET, not at zero, and is only rewound to 0
-// when the animation is actually about to run. Starting at 0 meant that anything
-// which never fires the IntersectionObserver - a reduced-motion user, a crawler,
-// a page captured before scroll - displayed "0% of water is lost" and "0 hrs of
-// warning" as if they were the figures. A decorative animation must never be
-// able to change what the page claims.
-export function CountUp({ to, suffix = '', duration = 1400 }) {
-  const ref = useRef(null);
-  const [val, setVal] = useState(to);
-  const done = useRef(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    // Respect the operating-system motion preference: no animation at all.
-    const reduce = typeof window !== 'undefined'
-      && window.matchMedia
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduce) { setVal(to); return; }
-    setVal(0);
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (done.current || !entries.some((e) => e.isIntersecting)) return;
-        done.current = true;
-        const t0 = performance.now();
-        const tick = (t) => {
-          // Clamp BOTH ends. requestAnimationFrame passes the timestamp of the
-          // frame's start, which can be earlier than the performance.now() taken
-          // just above - especially on the first frame after a cold load. An
-          // unclamped negative p made (1-p)^3 exceed 1, so `eased` went negative
-          // and the counter rendered e.g. -256% before counting up to 38%. The
-          // ratio of the wrong numbers was always exactly the ratio of the real
-          // ones, which is how this was tracked down.
-          const elapsed = Math.max(0, t - t0);
-          const p = Math.min(1, elapsed / duration);
-          const eased = 1 - Math.pow(1 - p, 3);
-          setVal(Math.round(to * eased));
-          if (p < 1) requestAnimationFrame(tick);
-          else setVal(to); // land exactly on the target, never 37 for 38
-        };
-        requestAnimationFrame(tick);
-        io.disconnect();
-      },
-      { threshold: 0.4 }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [to, duration]);
-
-  return <span ref={ref}>{val}{suffix}</span>;
+// This used to be a count-up animation, and it produced three separate wrong
+// numbers on a live page before being replaced:
+//
+//   1. Unclamped requestAnimationFrame timestamps made it render -256% first.
+//   2. Initialising at 0 meant any path that never animated (reduced motion,
+//      crawlers, a capture before scroll) displayed a flatly incorrect 0%.
+//   3. Starting at the true value and rewinding to 0 to animate meant the page
+//      painted 38%, then visibly jumped backwards to 0% and counted up.
+//
+// A number in a sentence like "38% of treated water never reaches a tap" is a
+// factual claim, not decoration. It must read correctly in every frame, for
+// every client, including ones that never run JavaScript animation. The
+// component keeps its old signature so callers do not change.
+export function CountUp({ to, suffix = '' }) {
+  return <span>{to}{suffix}</span>;
 }
